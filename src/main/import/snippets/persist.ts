@@ -5,8 +5,17 @@ import type {
   SnippetImportParseResult,
 } from '../common/types'
 import { useStorage } from '../../storage'
+import { PartialCreateError } from '../../storage/partialCreateError'
 import { normalizeImportEntryName, normalizeImportTag } from './normalizers'
 import { getSnippetImportSourceName } from './source'
+
+// Объекты, созданные текущим прогоном импорта: по этому списку откатываем
+// только своё, не трогая существующие папки и теги пользователя.
+interface ImportRunCreates {
+  folderIds: number[]
+  snippetIds: number[]
+  tagIds: number[]
+}
 
 function findFolderId(
   folders: ReturnType<ReturnType<typeof useStorage>['folders']['getFolders']>,
@@ -72,6 +81,7 @@ function getUniqueSnippetName(
 function createImportRunFolder(
   parentId: number | null,
   source: ImportSource,
+  created: ImportRunCreates,
 ): { id: number, name: string } {
   const storage = useStorage()
   const folders = storage.folders.getFolders()
@@ -81,8 +91,11 @@ function createImportRunFolder(
     getSnippetImportSourceName(source),
   )
 
+  const { id } = storage.folders.createFolder({ name, parentId })
+  created.folderIds.push(id)
+
   return {
-    id: storage.folders.createFolder({ name, parentId }).id,
+    id,
     name,
   }
 }
@@ -90,9 +103,10 @@ function createImportRunFolder(
 function ensureFolderPath(
   rootFolderId: number,
   folderPath: string[] | undefined,
+  created: ImportRunCreates,
 ): { created: number, folderId: number } {
   const storage = useStorage()
-  let created = 0
+  let createdCount = 0
   let parentId = rootFolderId
 
   for (const part of folderPath || []) {
@@ -105,20 +119,25 @@ function ensureFolderPath(
       continue
     }
 
-    parentId = storage.folders.createFolder({ name, parentId }).id
-    created += 1
+    const { id } = storage.folders.createFolder({ name, parentId })
+    created.folderIds.push(id)
+    parentId = id
+    createdCount += 1
   }
 
-  return { created, folderId: parentId }
+  return { created: createdCount, folderId: parentId }
 }
 
-function getOrCreateTagIds(tags: string[] | undefined): {
-  created: number
-  tagIds: number[]
-} {
+function getOrCreateTagIds(
+  tags: string[] | undefined,
+  created: ImportRunCreates,
+): {
+    created: number
+    tagIds: number[]
+  } {
   const storage = useStorage()
   const tagIds: number[] = []
-  let created = 0
+  let createdCount = 0
 
   for (const rawTag of tags || []) {
     const name = normalizeImportTag(rawTag)
@@ -136,16 +155,18 @@ function getOrCreateTagIds(tags: string[] | undefined): {
     }
 
     const { id } = storage.tags.createTag(name)
+    created.tagIds.push(id)
     tagIds.push(id)
-    created += 1
+    createdCount += 1
   }
 
-  return { created, tagIds }
+  return { created: createdCount, tagIds }
 }
 
 function createSnippet(
   candidate: SnippetImportCandidate,
   folderId: number,
+  created: ImportRunCreates,
 ): { name: string, tagCount: number } {
   const storage = useStorage()
   const name = getUniqueSnippetName(
@@ -153,6 +174,7 @@ function createSnippet(
     normalizeImportEntryName(candidate.name, 'Untitled snippet'),
   )
   const { id } = storage.snippets.createSnippet({ folderId, name })
+  created.snippetIds.push(id)
 
   if (candidate.description !== undefined) {
     storage.snippets.updateSnippet(id, {
@@ -168,12 +190,42 @@ function createSnippet(
     })
   })
 
-  const { created, tagIds } = getOrCreateTagIds(candidate.tags)
+  const { created: tagCount, tagIds } = getOrCreateTagIds(
+    candidate.tags,
+    created,
+  )
   tagIds.forEach((tagId) => {
     storage.snippets.addTagToSnippet(id, tagId)
   })
 
-  return { name, tagCount: created }
+  return { name, tagCount }
+}
+
+// Откат best-effort: исходная ошибка импорта важнее сбоев уборки. Порядок —
+// сначала сниппеты, затем папки от вложенных к корневой, затем теги.
+function rollbackImportRun(created: ImportRunCreates): void {
+  const storage = useStorage()
+
+  created.snippetIds.forEach((id) => {
+    try {
+      storage.snippets.deleteSnippet(id)
+    }
+    catch {}
+  })
+
+  ;[...created.folderIds].reverse().forEach((id) => {
+    try {
+      storage.folders.deleteFolder(id)
+    }
+    catch {}
+  })
+
+  created.tagIds.forEach((id) => {
+    try {
+      storage.tags.deleteTag(id)
+    }
+    catch {}
+  })
 }
 
 export function applySnippetImportResult(
@@ -193,22 +245,45 @@ export function applySnippetImportResult(
     }
   }
 
-  const runFolder = createImportRunFolder(null, source)
+  const created: ImportRunCreates = {
+    folderIds: [],
+    snippetIds: [],
+    tagIds: [],
+  }
   const createdSnippetNames: string[] = []
   let folders = 1
   let tags = 0
+  let runFolderName = ''
 
-  result.snippets.forEach((candidate) => {
-    const targetFolder = ensureFolderPath(runFolder.id, candidate.folderPath)
-    folders += targetFolder.created
+  try {
+    const runFolder = createImportRunFolder(null, source, created)
+    runFolderName = runFolder.name
 
-    const snippet = createSnippet(candidate, targetFolder.folderId)
-    createdSnippetNames.push(snippet.name)
-    tags += snippet.tagCount
-  })
+    result.snippets.forEach((candidate) => {
+      const targetFolder = ensureFolderPath(
+        runFolder.id,
+        candidate.folderPath,
+        created,
+      )
+      folders += targetFolder.created
+
+      const snippet = createSnippet(candidate, targetFolder.folderId, created)
+      createdSnippetNames.push(snippet.name)
+      tags += snippet.tagCount
+    })
+  }
+  catch (error) {
+    // Сниппет уже на диске, хотя post-create bookkeeping упал.
+    if (error instanceof PartialCreateError) {
+      created.snippetIds.push(error.itemId)
+    }
+
+    rollbackImportRun(created)
+    throw error
+  }
 
   return {
-    createdRootFolderName: runFolder.name,
+    createdRootFolderName: runFolderName,
     createdSnippetNames,
     folders,
     notes: 0,

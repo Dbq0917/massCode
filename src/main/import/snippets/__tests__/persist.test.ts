@@ -76,6 +76,7 @@ vi.mock('../../../store', () => ({
 
 describe('applySnippetImportResult', () => {
   beforeEach(() => {
+    vi.restoreAllMocks()
     tempVaultPath = fs.mkdtempSync(path.join(os.tmpdir(), 'snippet-import-'))
     resetRuntimeCache()
     ensureStateFile(getPaths(tempVaultPath))
@@ -131,5 +132,96 @@ describe('applySnippetImportResult', () => {
     expect(summary.folders).toBe(0)
     expect(summary.createdRootFolderName).toBe('')
     expect(storage.folders.getFolders()).toEqual([])
+  })
+
+  it('rolls back created folders, snippets and tags on failure', () => {
+    const storage = useStorage()
+    storage.folders.createFolder({ name: 'VS Code', parentId: null })
+    storage.tags.createTag('keep')
+
+    const originalCreateContent = storage.snippets.createSnippetContent
+    let contentCalls = 0
+    vi.spyOn(storage.snippets, 'createSnippetContent').mockImplementation(
+      (snippetId, input) => {
+        contentCalls += 1
+        if (contentCalls === 2) {
+          throw new Error('ENOSPC: no space left on device')
+        }
+
+        return originalCreateContent(snippetId, input)
+      },
+    )
+
+    expect(() =>
+      applySnippetImportResult('vscode-snippets', {
+        snippets: [
+          {
+            contents: [
+              { label: 'Fragment 1', language: 'plain_text', value: '1' },
+            ],
+            folderPath: ['Group'],
+            name: 'One',
+            tags: ['keep', 'new-tag'],
+          },
+          {
+            contents: [
+              { label: 'Fragment 1', language: 'plain_text', value: '2' },
+            ],
+            folderPath: ['Group'],
+            name: 'Two',
+          },
+        ],
+        warnings: [],
+      }),
+    ).toThrow('ENOSPC')
+
+    expect(storage.folders.getFolders().map(folder => folder.name)).toEqual([
+      'VS Code',
+    ])
+    expect(storage.snippets.getSnippets({})).toEqual([])
+    expect(storage.tags.getTags().map(tag => tag.name)).toEqual(['keep'])
+  })
+
+  it('reuses the source folder name on retry after a rollback', () => {
+    const storage = useStorage()
+    storage.folders.createFolder({ name: 'VS Code', parentId: null })
+
+    vi.spyOn(storage.snippets, 'createSnippetContent').mockImplementation(
+      () => {
+        throw new Error('ENOSPC: no space left on device')
+      },
+    )
+
+    const payload = {
+      snippets: [
+        {
+          contents: [
+            { label: 'Fragment 1', language: 'plain_text', value: '1' },
+          ],
+          name: 'One',
+        },
+      ],
+      warnings: [],
+    }
+
+    expect(() => applySnippetImportResult('vscode-snippets', payload)).toThrow(
+      'ENOSPC',
+    )
+
+    vi.restoreAllMocks()
+
+    const summary = applySnippetImportResult('vscode-snippets', payload)
+
+    expect(summary.createdRootFolderName).toBe('VS Code 1')
+    const rootFolderNames = storage.folders
+      .getFolders()
+      .filter(folder => folder.parentId === null)
+      .map(folder => folder.name)
+
+    expect(rootFolderNames).toHaveLength(2)
+    expect(rootFolderNames).toEqual(
+      expect.arrayContaining(['VS Code', 'VS Code 1']),
+    )
+    expect(storage.snippets.getSnippets({})).toHaveLength(1)
   })
 })
