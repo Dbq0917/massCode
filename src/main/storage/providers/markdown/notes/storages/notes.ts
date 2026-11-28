@@ -47,6 +47,7 @@ import {
   throwStorageError,
   validateEntryName,
 } from '../../runtime/validation'
+import { runNotesAssetsCleanup } from '../runtime/assetsCleanup'
 import {
   promoteBareBacklinksAfterNoteCreate,
   rewriteBacklinksAfterNoteUpdate,
@@ -296,6 +297,12 @@ export function createNotesNotesStorage(): NotesStorage {
   }
 
   return {
+    async cleanupAssets(options = {}) {
+      const cache = getCache()
+      assertVaultNotHydrating(cache.state)
+      return runNotesAssetsCleanup(cache, options)
+    },
+
     getNotes(query: NotesQueryInput): NoteRecord[] {
       const { state, notes } = getCache()
       const search = query.search?.trim().toLowerCase()

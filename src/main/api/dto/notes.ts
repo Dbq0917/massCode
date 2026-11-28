@@ -71,7 +71,24 @@ const notesTasksCleanupResponse = t.Object({
   count: t.Number(),
 })
 
+const notesAssetsCleanupInput = t.Object({
+  dryRun: t.Optional(t.Boolean()),
+})
+
+const notesAssetsCleanupResponse = t.Object({
+  candidates: t.Number(),
+  complete: t.Boolean(),
+  deferred: t.Boolean(),
+  deleted: t.Number(),
+  errors: t.Number(),
+  referenced: t.Number(),
+  retained: t.Number(),
+  scanned: t.Number(),
+})
+
 export const notesDTO = new Elysia().model({
+  notesAssetsCleanupInput,
+  notesAssetsCleanupResponse,
   notesAdd,
   notesContentUpdate,
   notesCountsResponse,
@@ -104,3 +121,5 @@ export type NotesResponse = typeof notesResponse.static
 export type NoteListItemResponse = typeof noteListItem.static
 export type NotesCountsResponse = typeof notesCountsResponse.static
 export type NoteItemResponse = typeof noteItem.static
+export type NotesAssetsCleanupInput = typeof notesAssetsCleanupInput.static
+export type NotesAssetsCleanupResponse = typeof notesAssetsCleanupResponse.static

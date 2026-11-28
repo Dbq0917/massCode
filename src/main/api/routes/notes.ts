@@ -332,6 +332,25 @@ app
     },
   )
   .post(
+    '/assets/cleanup',
+    async ({ body, status }) => {
+      const storage = useNotesStorage()
+      try {
+        return await storage.notes.cleanupAssets(body)
+      }
+      catch (error) {
+        return mapStorageError(status, error)
+      }
+    },
+    {
+      body: 'notesAssetsCleanupInput',
+      response: 'notesAssetsCleanupResponse',
+      detail: {
+        tags: ['Notes'],
+      },
+    },
+  )
+  .post(
     '/tasks/cleanup',
     () => {
       const count = runTasksCleanupNow()

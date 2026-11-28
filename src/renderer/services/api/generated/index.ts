@@ -374,6 +374,21 @@ export interface NotesCountsResponse {
   trash: number;
 }
 
+export interface NotesAssetsCleanupInput {
+  dryRun?: boolean;
+}
+
+export interface NotesAssetsCleanupResponse {
+  candidates: number;
+  complete: boolean;
+  deferred: boolean;
+  deleted: number;
+  errors: number;
+  referenced: number;
+  retained: number;
+  scanned: number;
+}
+
 export interface NotesTasksCleanupResponse {
   count: number;
 }
@@ -2597,6 +2612,26 @@ export class Api<
       this.request<void, any>({
         path: `/notes/trash`,
         method: "DELETE",
+        ...params,
+      }),
+
+    /**
+     * No description
+     *
+     * @tags Notes
+     * @name PostNotesAssetsCleanup
+     * @request POST:/notes/assets/cleanup
+     */
+    postNotesAssetsCleanup: (
+      data: NotesAssetsCleanupInput,
+      params: RequestParams = {},
+    ) =>
+      this.request<NotesAssetsCleanupResponse, any>({
+        path: `/notes/assets/cleanup`,
+        method: "POST",
+        body: data,
+        type: ContentType.Json,
+        format: "json",
         ...params,
       }),
 

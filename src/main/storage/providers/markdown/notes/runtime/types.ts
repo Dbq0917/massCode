@@ -23,6 +23,9 @@ export interface NotesTagState {
 // чтения файлов. mtimeMs/size — freshness-сигнатура последнего чтения: пока
 // stat совпадает, файл не перечитывается.
 export interface NotesIndexMetadata {
+  // Ссылки на Notes assets из последнего успешно прочитанного тела. Позволяют
+  // безопасно учитывать неизменённый облачный плейсхолдер при сборке мусора.
+  assetNames?: string[]
   createdAt: number
   description: string | null
   folderId: number | null
@@ -151,6 +154,15 @@ export interface MarkdownNote {
   id: number
   isDeleted: number
   isFavorites: number
+  /**
+   * Ссылки, восстановленные из metadata-индекса для облачного плейсхолдера.
+   * Поле есть только тогда, когда mtime/size индекса совпали с файлом.
+   */
+  indexedAssetNames?: string[]
+  indexedAssetSignature?: {
+    mtimeMs: number
+    size: number
+  }
   name: string
   /**
    * Файл заметки — облачный плейсхолдер: содержимое ещё не скачано

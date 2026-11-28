@@ -1,13 +1,16 @@
 export * from './assets'
+export * from './assetsCleanup'
 export * from './assetsInspection'
 export {
   cancelNotesAssetsMigration,
   discoverNotesAssetReferences,
+  isNotesAssetReferenceSnapshotCurrent,
   runNotesAssetsMigration,
   scheduleNotesAssetsMigration,
 } from './assetsMigration'
 export type {
   NotesAssetReferenceDiscovery,
+  NotesAssetReferenceFingerprint,
   NotesAssetsMigrationSummary,
 } from './assetsMigration'
 export * from './constants'

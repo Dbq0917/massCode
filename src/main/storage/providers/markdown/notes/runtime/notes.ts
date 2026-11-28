@@ -40,6 +40,8 @@ import {
   normalizeTimestamp,
 } from '../../runtime/shared/timestamp'
 import { validateEntryName } from '../../runtime/validation'
+import { parseNotesAssetName } from './assets'
+import { extractNotesAssetNames } from './assetsInspection'
 import {
   INBOX_DIR_NAME,
   META_DIR_NAME,
@@ -300,6 +302,7 @@ export function buildNoteIndexMetadata(
   stats: { mtimeMs: number, size: number },
 ): NotesIndexMetadata {
   return {
+    assetNames: [...extractNotesAssetNames(note.content ?? '')],
     createdAt: note.createdAt,
     description: note.description,
     folderId: note.folderId,
@@ -336,6 +339,19 @@ function isValidNoteIndexMetadata(
   )
 }
 
+function getIndexedAssetNames(
+  meta: NotesIndexMetadata,
+): string[] | undefined {
+  if (!Array.isArray(meta.assetNames)) {
+    return undefined
+  }
+
+  return meta.assetNames.filter(
+    (name): name is string =>
+      typeof name === 'string' && !!parseNotesAssetName(name),
+  )
+}
+
 export function hasFreshNoteIndexMetadata(
   entry: NotesIndexItem,
   stats: { mtimeMs: number, size: number } | null,
@@ -353,7 +369,14 @@ export function hasFreshNoteIndexMetadata(
 export function buildNoteFromIndexMetadata(
   entry: NotesIndexItem,
   meta: NotesIndexMetadata,
-  options?: { pendingCloudDownload?: boolean },
+  options?: {
+    indexedAssetNames?: string[]
+    indexedAssetSignature?: {
+      mtimeMs: number
+      size: number
+    }
+    pendingCloudDownload?: boolean
+  },
 ): MarkdownNote {
   const isTrashed = entry.filePath.startsWith(`${NOTES_TRASH_RELATIVE_PATH}/`)
 
@@ -368,6 +391,12 @@ export function buildNoteFromIndexMetadata(
     id: entry.id,
     isDeleted: isTrashed ? 1 : normalizeFlag(meta.isDeleted),
     isFavorites: normalizeFlag(meta.isFavorites),
+    ...(options?.indexedAssetNames
+      ? { indexedAssetNames: options.indexedAssetNames }
+      : {}),
+    ...(options?.indexedAssetSignature
+      ? { indexedAssetSignature: options.indexedAssetSignature }
+      : {}),
     name: meta.name,
     ...(options?.pendingCloudDownload ? { pendingCloudDownload: true } : {}),
     properties: decodeIndexProperties(meta.properties),
@@ -674,8 +703,23 @@ export function loadNotes(
       && isValidNoteIndexMetadata(entry.meta)
     ) {
       enqueueCloudDownload(absolutePath)
+      const indexedAssetNames = hasFreshNoteIndexMetadata(
+        entry,
+        availability.stats,
+      )
+        ? getIndexedAssetNames(entry.meta)
+        : undefined
       notes.push(
         buildNoteFromIndexMetadata(entry, entry.meta, {
+          ...(indexedAssetNames ? { indexedAssetNames } : {}),
+          ...(indexedAssetNames
+            ? {
+                indexedAssetSignature: {
+                  mtimeMs: entry.meta.mtimeMs,
+                  size: entry.meta.size,
+                },
+              }
+            : {}),
           pendingCloudDownload: true,
         }),
       )

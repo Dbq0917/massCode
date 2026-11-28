@@ -320,6 +320,17 @@ export interface NotesCount {
   trash: number
 }
 
+export interface NotesAssetsCleanupResult {
+  candidates: number
+  complete: boolean
+  deferred: boolean
+  deleted: number
+  errors: number
+  referenced: number
+  retained: number
+  scanned: number
+}
+
 export interface NoteFolderCreateInput {
   name: string
   parentId?: number | null
@@ -363,6 +374,9 @@ export interface NotesFoldersStorage {
 
 export interface NotesStorage {
   addTagToNote: (noteId: number, tagId: number) => NoteTagRelationResult
+  cleanupAssets: (options?: {
+    dryRun?: boolean
+  }) => Promise<NotesAssetsCleanupResult>
   createNote: (input: NoteCreateInput) => { id: number }
   deleteNote: (id: number) => { deleted: boolean }
   deleteTagFromNote: (

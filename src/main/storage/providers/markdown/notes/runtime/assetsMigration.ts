@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs'
-import type { NotesRuntimeCache } from './types'
+import type { MarkdownNote, NotesRuntimeCache } from './types'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
@@ -35,6 +35,15 @@ export interface NotesAssetsMigrationSummary {
 export interface NotesAssetReferenceDiscovery {
   complete: boolean
   fileNames: Set<string>
+  // Подпись заметок на момент сбора ссылок: перед удалением cleanup обязан
+  // убедиться, что ни одна заметка не изменилась, иначе снимок устарел.
+  fingerprints: Map<string, NotesAssetReferenceFingerprint>
+}
+
+export interface NotesAssetReferenceFingerprint {
+  indexed?: boolean
+  mtimeMs: number
+  size: number
 }
 
 interface NotesAssetsMigrationHooks {
@@ -206,12 +215,67 @@ export function discoverNotesAssetReferences(
   cache: NotesRuntimeCache,
 ): NotesAssetReferenceDiscovery {
   const fileNames = new Set<string>()
-  let complete = true
+  const fingerprints = new Map<string, NotesAssetReferenceFingerprint>()
+  let complete = !cache.state.provisional
+
+  const notesByPath = new Map(
+    cache.notes.map(note => [note.filePath, note]),
+  )
+  const stateFilePaths = new Set(
+    cache.state.notes.map(entry => entry.filePath),
+  )
+  const notesToScan: MarkdownNote[] = []
+
+  for (const entry of cache.state.notes) {
+    const note = notesByPath.get(entry.filePath)
+    if (!note) {
+      // Индекс знает заметку, но runtime-кеша для неё нет. Причина может
+      // быть временной (облачный провайдер ещё не вернул файл), поэтому
+      // снимок ссылок нельзя считать полным.
+      complete = false
+      const absolutePath = path.join(cache.paths.notesRoot, entry.filePath)
+      if (getFileAvailability(absolutePath).exists) {
+        enqueueCloudDownload(absolutePath)
+      }
+      continue
+    }
+
+    notesToScan.push(note)
+  }
 
   for (const note of cache.notes) {
+    if (!stateFilePaths.has(note.filePath)) {
+      notesToScan.push(note)
+    }
+  }
+
+  for (const note of notesToScan) {
+    const absolutePath = path.join(cache.paths.notesRoot, note.filePath)
+    const availability = getFileAvailability(absolutePath)
+
     if (note.pendingCloudDownload) {
-      enqueueCloudDownload(path.join(cache.paths.notesRoot, note.filePath))
-      complete = false
+      const signature = note.indexedAssetSignature
+      if (
+        !note.indexedAssetNames
+        || !signature
+        || !availability.exists
+        || !availability.stats?.isFile()
+        || availability.stats.mtimeMs !== signature.mtimeMs
+        || availability.stats.size !== signature.size
+      ) {
+        enqueueCloudDownload(absolutePath)
+        complete = false
+        continue
+      }
+
+      for (const fileName of note.indexedAssetNames) {
+        fileNames.add(fileName)
+      }
+      fingerprints.set(note.filePath, {
+        indexed: true,
+        mtimeMs: availability.stats.mtimeMs,
+        size: availability.stats.size,
+      })
       continue
     }
 
@@ -228,9 +292,61 @@ export function discoverNotesAssetReferences(
     for (const fileName of extractNotesAssetNames(note.content)) {
       fileNames.add(fileName)
     }
+
+    if (availability.exists && availability.stats?.isFile()) {
+      fingerprints.set(note.filePath, {
+        indexed: false,
+        mtimeMs: availability.stats.mtimeMs,
+        size: availability.stats.size,
+      })
+    }
   }
 
-  return { complete, fileNames }
+  return { complete, fileNames, fingerprints }
+}
+
+export function isNotesAssetReferenceSnapshotCurrent(
+  cache: NotesRuntimeCache,
+  discovery: NotesAssetReferenceDiscovery,
+): boolean {
+  if (!discovery.complete || cache.state.provisional) {
+    return false
+  }
+
+  const notePathsInCache = new Set(cache.notes.map(note => note.filePath))
+
+  for (const entry of cache.state.notes) {
+    if (!discovery.fingerprints.has(entry.filePath)) {
+      return false
+    }
+  }
+
+  for (const notePath of notePathsInCache) {
+    if (!discovery.fingerprints.has(notePath)) {
+      return false
+    }
+  }
+
+  for (const [notePath, fingerprint] of discovery.fingerprints) {
+    const absolutePath = path.join(cache.paths.notesRoot, notePath)
+    const availability = getFileAvailability(absolutePath)
+    if (
+      !availability.exists
+      || !availability.stats?.isFile()
+      || availability.stats.mtimeMs !== fingerprint.mtimeMs
+      || availability.stats.size !== fingerprint.size
+    ) {
+      return false
+    }
+    if (
+      availability.isCloudPlaceholder
+      && fingerprint.indexed !== true
+    ) {
+      return false
+    }
+  }
+
+  return true
 }
 
 async function migrateReferencedAsset(
